@@ -76,6 +76,7 @@
 #include "VMTrapsInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "AsyncContextSwapScope.h"
+extern "C" __attribute__((weak)) bool Bun__canSharePromiseHooks(JSC::JSGlobalObject*, JSC::JSGlobalObject*);
 extern "C" __attribute__((weak)) void Bun__reportUnhandledError(JSC::JSGlobalObject*, JSC::EncodedJSValue);
 #endif
 #if ENABLE(WEBASSEMBLY)
@@ -269,10 +270,16 @@ JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_DECLARE_INTERNAL_MICROTASK_JOB)
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
+static inline bool canSharePromiseHooks(JSGlobalObject* hookRealm, JSGlobalObject* promiseRealm)
+{
+    return hookRealm == promiseRealm || (Bun__canSharePromiseHooks && Bun__canSharePromiseHooks(hookRealm, promiseRealm));
+}
+
 NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* parent)
 {
     JSObject* hook = vm.promiseHook(which);
-    if (hook->realmMayBeNull() != realm() || vm.hasExceptionsAfterHandlingTraps())
+    JSGlobalObject* globalObject = hook->realmMayBeNull();
+    if (!globalObject || !canSharePromiseHooks(globalObject, realm()) || vm.hasExceptionsAfterHandlingTraps())
         return;
 
     // The overflow is for the script that used up the stack to catch.
@@ -281,8 +288,7 @@ NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* 
         return;
 
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSGlobalObject* globalObject = realm();
-    JSValue parentInRealm = parent && parent->realm() == globalObject ? JSValue(parent) : jsUndefined();
+    JSValue parentInRealm = parent && canSharePromiseHooks(globalObject, parent->realm()) ? JSValue(parent) : jsUndefined();
     unsigned argumentCount = which == VM::PromiseHook::Init ? 2 : 1;
     // The cache takes neither a host function nor one with more parameters than it gets, and each miss would link an entry again.
     auto* function = hook->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(hook) : nullptr;
